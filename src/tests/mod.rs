@@ -8,6 +8,7 @@ mod test_input_backend;
 mod animations;
 mod binds;
 mod confine_mouse;
+mod edge_scroll;
 mod floating;
 mod fullscreen;
 mod grid_actions;
