@@ -3803,8 +3803,6 @@ impl Niri {
             restricted,
             credentials_unknown,
             #[cfg(feature = "agent")]
-            hide_agent_seat: crate::agent::hides_agent_seat(&client, &config),
-            #[cfg(feature = "agent")]
             agent_client: agent,
         });
 
@@ -9333,9 +9331,6 @@ pub struct ClientState {
     pub restricted: bool,
     /// We cannot retrieve this client's socket credentials.
     pub credentials_unknown: bool,
-    /// Whether the agent seat global is hidden from this client.
-    #[cfg(feature = "agent")]
-    pub hide_agent_seat: bool,
     /// Whether this client connected through the agent socket.
     #[cfg(feature = "agent")]
     pub agent_client: bool,

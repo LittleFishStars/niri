@@ -1617,10 +1617,6 @@ mod tests {
 
             screenshot-path "~/Screenshots/screenshot.png"
 
-            agent {
-                hide-seat-from "foo" "bar"
-            }
-
             clipboard {
                 disable-primary
             }
@@ -2653,10 +2649,6 @@ mod tests {
             },
             agent: Agent {
                 off: false,
-                hide_seat_from: [
-                    "foo",
-                    "bar",
-                ],
             },
             window_rules: [
                 WindowRule {

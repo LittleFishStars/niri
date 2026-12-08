@@ -1,8 +1,10 @@
 //! Agent seat: a second seat for automation that runs alongside the user's.
 //!
-//! The seat is created at startup, after the user's seat: GTK 3 ignores seats that appear later,
-//! and clients that only handle one seat pick the first one, which stays the user's. It has its own
-//! pointer, keyboard focus, popup grabs and clipboard, so clicking and typing through it doesn't
+//! The seat is created at startup, after the user's seat, and advertised only to clients that
+//! connect through the agent socket: every other client sees the user's seat alone, so apps that
+//! handle a single seat, and anything that builds its data devices on whichever seat it sees, are
+//! unaffected. It has its own pointer, keyboard focus, popup grabs and clipboard, so clicking and
+//! typing through it doesn't
 //! move the user's cursor or focus. All points are in window coordinates (see [`niri_ipc::agent`]),
 //! and the agent pointer lives in the target window's buffer coordinate space rather than in the
 //! global space, so actions don't depend on where the window is on screen.
@@ -12,7 +14,6 @@ mod receipt;
 mod takeover;
 
 use std::ffi::OsStr;
-use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 use std::{fs, thread};
 
@@ -36,7 +37,6 @@ use smithay::input::{Seat, SeatState};
 use smithay::output::{Output, PhysicalProperties, Subpixel};
 use smithay::reexports::calloop::timer::{TimeoutAction, Timer};
 use smithay::reexports::calloop::LoopHandle;
-use smithay::reexports::rustix::net::sockopt::socket_peercred;
 use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource as _};
@@ -90,19 +90,6 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
 /// Windows that the user's apps open this soon after an agent action don't take focus.
 const RECENT_ACTION: Duration = Duration::from_secs(5);
 
-/// Executable names of clients that must not see the agent seat.
-const HIDE_SEAT_FROM: &[&str] = &[
-    // gpui keeps the seat whose capabilities arrive last, taking the user's keyboard, pointer and
-    // input method away when the agent seat appears.
-    "zed-editor",
-    // Input methods bind every seat. On the agent seat, they grab its keyboard as soon as an agent
-    // app focuses a text field, swallowing agent keys and sending unhandled ones back through a
-    // virtual keyboard that niri treats as the user's. The agent types without an input method
-    // anyway.
-    "fcitx5",
-    "ibus-wayland",
-];
-
 pub struct AgentState {
     seat: Seat<State>,
     popup_grab: Option<(WlSurface, PopupGrab<State>)>,
@@ -137,15 +124,16 @@ impl AgentState {
         user_seat: &Seat<State>,
     ) -> Self {
         let mut seat = seat_state.new_wl_seat_with_filter(display, SEAT_NAME, |client| {
+            // Only apps launched for the agent see this seat; everyone else sees the user's alone.
             client
                 .get_data::<ClientState>()
-                .is_none_or(|data| data.agent_client || !data.hide_agent_seat)
+                .is_some_and(|data| data.agent_client)
         });
 
         // Agent apps type through the agent seat, which has no input method: the agent types
-        // without one, and input methods must not see it (see HIDE_SEAT_FROM). Their text inputs
-        // belong to the user's seat instead, so that the user's input method works in them while
-        // the user's keyboard focus is on them, which is when the user takes them over.
+        // without one. Their text inputs belong to the user's seat instead, so that the user's
+        // input method works in them while the user's keyboard focus is on them, which is when
+        // the user takes them over.
         let user_seat = user_seat.clone();
         set_text_input_seat_redirect(&seat, move |client| {
             let agent_client = client
@@ -239,20 +227,6 @@ pub fn is_agent_surface(surface: &WlSurface) -> bool {
     })
 }
 
-/// Whether the agent seat should be hidden from a newly connected client.
-pub fn hides_agent_seat(stream: &UnixStream, config: &Config) -> bool {
-    let Some(name) = client_executable_name(stream) else {
-        return false;
-    };
-
-    let hide =
-        HIDE_SEAT_FROM.contains(&name.as_str()) || config.agent.hide_seat_from.contains(&name);
-    if hide {
-        debug!("hiding the agent seat from {name}");
-    }
-    hide
-}
-
 /// The agent launch a process came from, by its environment.
 fn launch_id_of(pid: i32) -> Option<u64> {
     let environ = fs::read(format!("/proc/{pid}/environ")).ok()?;
@@ -261,15 +235,6 @@ fn launch_id_of(pid: i32) -> Option<u64> {
         .split(|b| *b == 0)
         .find_map(|var| var.strip_prefix(prefix.as_bytes()))
         .and_then(|value| std::str::from_utf8(value).ok()?.parse().ok())
-}
-
-fn client_executable_name(stream: &UnixStream) -> Option<String> {
-    let cred = socket_peercred(stream).ok()?;
-    let pid = cred.pid.as_raw_nonzero().get();
-    let exe = fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-    let name = exe.file_name()?.to_str()?;
-    // The link of a replaced binary ends with " (deleted)".
-    Some(name.trim_end_matches(" (deleted)").to_owned())
 }
 
 /// What a pointer action does once the pointer is at its point.
