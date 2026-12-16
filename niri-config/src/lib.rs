@@ -42,6 +42,7 @@ pub mod misc;
 pub mod output;
 pub mod recent_windows;
 pub mod screen_cast_picker;
+pub mod touchpad_edge;
 pub mod utils;
 pub mod window_rule;
 pub mod workspace;
@@ -51,6 +52,7 @@ pub use crate::appearance::*;
 pub use crate::binds::*;
 pub use crate::debug::Debug;
 pub use crate::edge_scroll::{EdgeScrollRule, ScreenEdge};
+pub use crate::touchpad_edge::TouchpadEdgeRule;
 pub use crate::error::{ConfigIncludeError, ConfigParseResult};
 pub use crate::gestures::Gestures;
 pub use crate::input::{Input, ModKey, ScrollMethod, TrackLayout, WarpMouseToFocusMode, Xkb};
@@ -96,6 +98,7 @@ pub struct Config {
     pub layer_rules: Vec<LayerRule>,
     pub binds: Binds,
     pub edge_scroll: Vec<EdgeScrollRule>,
+    pub touchpad_edge: Vec<TouchpadEdgeRule>,
     pub switch_events: SwitchBinds,
     pub debug: Debug,
     pub workspaces: Vec<Workspace>,
@@ -179,6 +182,7 @@ where
                     | "layer-rule"
                     | "workspace"
                     | "edge-scroll"
+                    | "touchpad-edge"
                     | "include"
             ) && !seen.insert(name)
             {
@@ -266,6 +270,35 @@ where
                         continue;
                     }
                     config.borrow_mut().edge_scroll.push(rule);
+                }
+
+                "touchpad-edge" => {
+                    let rule: TouchpadEdgeRule = knuffel::Decode::decode_node(node, ctx)?;
+                    if rule.width.0 <= 0. || rule.binds.0.is_empty() {
+                        ctx.emit_error(DecodeError::unexpected(
+                            &node.node_name,
+                            "touchpad-edge rule",
+                            "expected a positive width and at least one edge bind",
+                        ));
+                        continue;
+                    }
+                    if rule.binds.0.iter().any(|bind| {
+                        !matches!(
+                            bind.key.trigger,
+                            Trigger::TouchpadEdgeUp
+                                | Trigger::TouchpadEdgeDown
+                                | Trigger::TouchpadEdgeLeft
+                                | Trigger::TouchpadEdgeRight
+                        )
+                    }) {
+                        ctx.emit_error(DecodeError::unexpected(
+                            &node.node_name,
+                            "touchpad-edge bind",
+                            "only TouchpadEdge triggers are supported",
+                        ));
+                        continue;
+                    }
+                    config.borrow_mut().touchpad_edge.push(rule);
                 }
 
                 // Single-part sections.
@@ -3274,6 +3307,7 @@ mod tests {
                 ],
             ),
             edge_scroll: [],
+            touchpad_edge: [],
             switch_events: SwitchBinds {
                 lid_open: None,
                 lid_close: None,

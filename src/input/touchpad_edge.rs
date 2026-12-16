@@ -1,31 +1,56 @@
-//! Touchpad surface edge swipes.
+//! Touchpad surface edge swipes, bound from the niri config.
 //!
 //! Unlike [`super::edge_scroll`] (screen edges, driven by libinput scroll
 //! events), this reads the touchpad's evdev node directly. libinput never
-//! exposes the absolute touch coordinates to clients, so the evdev layer is the
+//! exposes absolute touch coordinates to clients, so the evdev layer is the
 //! only place where "which part of the touchpad is the finger on" exists.
 //!
-//! Default layout — edit [`dispatch`] to change the actions:
+//! Config example (`~/.config/niri/config.kdl`):
 //!
-//! | edge   | swipe        | action                       |
-//! |--------|--------------|------------------------------|
-//! | left   | up / down    | brightness up / down         |
-//! | right  | up / down    | volume up / down             |
-//! | top    | left / right | focus column left / right    |
-//! | bottom | left / right | focus window left / right    |
+//! ```kdl
+//! touchpad-edge "left" width=100 {
+//!     binds {
+//!         TouchpadEdgeUp { spawn "/usr/bin/noctalia" "msg" "brightness-up" "5%"; }
+//!         TouchpadEdgeDown { spawn "/usr/bin/noctalia" "msg" "brightness-down" "5%"; }
+//!     }
+//! }
+//! touchpad-edge "right" width=100 {
+//!     binds {
+//!         TouchpadEdgeUp { spawn "/usr/bin/noctalia" "msg" "volume-up" "5%"; }
+//!         TouchpadEdgeDown { spawn "/usr/bin/noctalia" "msg" "volume-down" "5%"; }
+//!     }
+//! }
+//! touchpad-edge "top" width=100 {
+//!     binds {
+//!         TouchpadEdgeLeft { focus-column-left; }
+//!         TouchpadEdgeRight { focus-column-right; }
+//!     }
+//! }
+//! touchpad-edge "bottom" width=100 {
+//!     binds {
+//!         TouchpadEdgeLeft { focus-workspace-up; }
+//!         TouchpadEdgeRight { focus-workspace-down; }
+//!     }
+//! }
+//! ```
 //!
-//! While a gesture is active the device is marked active and
-//! [`crate::input::State::on_pointer_motion`] drops that device's motion, so the
-//! cursor does not run away while you are sliding along an edge.
+//! `width` is in evdev units (this touchpad has 31 units/mm). The reader
+//! thread only detects gestures and sends `(ScreenEdge, Trigger)` through a
+//! calloop channel; the main loop looks up the matching bind and calls
+//! `State::handle_bind`, so every niri action and `spawn` works natively.
+//! While a gesture is active the device's pointer motion is dropped so the
+//! cursor does not run away.
 
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::io::AsRawFd;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use niri_config::{ScreenEdge, Trigger};
+use smithay::reexports::calloop::channel::{channel, Channel, Sender};
 
 // linux/input-event-codes.h
 const EV_SYN: u16 = 0x00;
@@ -83,7 +108,7 @@ fn find_touchpad() -> Option<String> {
     None
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Side {
     Left,
     Right,
@@ -99,28 +124,40 @@ enum Dir {
     Right,
 }
 
-fn dispatch(side: Side, dir: Dir) {
-    let cmd: &[&str] = match (side, dir) {
-        (Side::Left, Dir::Up) => &["/usr/bin/noctalia", "msg", "brightness-up", "eDP-1", "5%"],
-        (Side::Left, Dir::Down) => &["/usr/bin/noctalia", "msg", "brightness-down", "eDP-1", "5%"],
-        (Side::Right, Dir::Up) => &["/usr/bin/noctalia", "msg", "volume-up", "5%"],
-        (Side::Right, Dir::Down) => &["/usr/bin/noctalia", "msg", "volume-down", "5%"],
-        (Side::Top, Dir::Left) => &["niri", "msg", "action", "focus-column-left"],
-        (Side::Top, Dir::Right) => &["niri", "msg", "action", "focus-column-right"],
-        (Side::Bottom, Dir::Left) => &["niri", "msg", "action", "focus-workspace-up"],
-        (Side::Bottom, Dir::Right) => &["niri", "msg", "action", "focus-workspace-down"],
-        _ => return,
-    };
-    let _ = Command::new(cmd[0])
-        .args(&cmd[1..])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+fn side_from_edge(edge: ScreenEdge) -> Side {
+    match edge {
+        ScreenEdge::Top => Side::Top,
+        ScreenEdge::Bottom => Side::Bottom,
+        ScreenEdge::Left => Side::Left,
+        ScreenEdge::Right => Side::Right,
+    }
 }
 
-/// Edge widths and step sizes are in evdev units (this touchpad: 31 units/mm).
-const EDGE: i32 = 100;
+fn to_config(side: Side, dir: Dir) -> (ScreenEdge, Trigger) {
+    let edge = match side {
+        Side::Left => ScreenEdge::Left,
+        Side::Right => ScreenEdge::Right,
+        Side::Top => ScreenEdge::Top,
+        Side::Bottom => ScreenEdge::Bottom,
+    };
+    let trigger = match dir {
+        Dir::Up => Trigger::TouchpadEdgeUp,
+        Dir::Down => Trigger::TouchpadEdgeDown,
+        Dir::Left => Trigger::TouchpadEdgeLeft,
+        Dir::Right => Trigger::TouchpadEdgeRight,
+    };
+    (edge, trigger)
+}
+
+fn widths_from_rules(rules: &[(ScreenEdge, i32)]) -> HashMap<Side, i32> {
+    let mut out = HashMap::new();
+    for (edge, width) in rules {
+        out.entry(side_from_edge(*edge)).or_insert(*width);
+    }
+    out
+}
+
+/// Step sizes are in evdev units (this touchpad: 31 units/mm).
 const UNITS_PER_STEP: f64 = 60.;
 const DRIFT_TOL: f64 = 120.;
 const COOLDOWN: Duration = Duration::from_millis(50);
@@ -130,6 +167,7 @@ struct Machine {
     x_max: i32,
     y_min: i32,
     y_max: i32,
+    widths: HashMap<Side, i32>,
     slots: HashMap<u32, (i32, i32)>,
     cur: u32,
     fresh: bool,
@@ -146,11 +184,16 @@ struct Machine {
 
 impl Machine {
     fn new(ax: Absinfo, ay: Absinfo) -> Self {
+        let widths = [Side::Left, Side::Right, Side::Top, Side::Bottom]
+            .into_iter()
+            .map(|s| (s, 100))
+            .collect();
         Self {
             x_min: ax.minimum,
             x_max: ax.maximum,
             y_min: ay.minimum,
             y_max: ay.maximum,
+            widths,
             slots: HashMap::new(),
             cur: 0,
             fresh: false,
@@ -164,6 +207,10 @@ impl Machine {
             last_fire: None,
             cooldown: COOLDOWN,
         }
+    }
+
+    fn set_widths(&mut self, widths: HashMap<Side, i32>) {
+        self.widths = widths;
     }
 
     fn in_gesture(&self) -> bool {
@@ -213,15 +260,15 @@ impl Machine {
                 return Vec::new();
             }
             let (&slot, &(x, y)) = self.slots.iter().next().unwrap();
-            let side = if x < self.x_min + EDGE {
-                Side::Left
-            } else if x > self.x_max - EDGE {
-                Side::Right
-            } else if y < self.y_min + EDGE {
-                Side::Top
-            } else if y > self.y_max - EDGE {
-                Side::Bottom
-            } else {
+            let Some(side) = self.widths.iter().find_map(|(s, w)| {
+                let hit = match s {
+                    Side::Left => x < self.x_min + *w,
+                    Side::Right => x > self.x_max - *w,
+                    Side::Top => y < self.y_min + *w,
+                    Side::Bottom => y > self.y_max - *w,
+                };
+                hit.then_some(*s)
+            }) else {
                 return Vec::new();
             };
             self.side = Some(side);
@@ -248,8 +295,6 @@ impl Machine {
             return Vec::new();
         };
 
-        // Left/right edges swipe vertically; top/bottom edges swipe
-        // horizontally. A large drift on the other axis cancels the gesture.
         let delta = match side {
             Side::Left | Side::Right => {
                 if f64::from((x - self.start_x).abs()) > DRIFT_TOL {
@@ -257,7 +302,7 @@ impl Machine {
                     self.acc = 0.;
                     return Vec::new();
                 }
-                self.last_y - y // y grows downward: positive means swiping up
+                self.last_y - y
             }
             Side::Top | Side::Bottom => {
                 if f64::from((y - self.start_y).abs()) > DRIFT_TOL {
@@ -265,7 +310,7 @@ impl Machine {
                     self.acc = 0.;
                     return Vec::new();
                 }
-                x - self.last_x // x grows rightward: positive means swiping right
+                x - self.last_x
             }
         };
         self.last_x = x;
@@ -303,17 +348,41 @@ impl Machine {
 pub struct TouchpadEdge {
     active: Arc<AtomicBool>,
     device: Arc<Mutex<Option<String>>>,
+    rules: Arc<Mutex<Vec<(ScreenEdge, i32)>>>,
+    channel: Option<Channel<(ScreenEdge, Trigger)>>,
 }
 
 impl TouchpadEdge {
     pub fn new() -> Self {
+        let (sender, channel) = channel();
         let active = Arc::new(AtomicBool::new(false));
         let device = Arc::new(Mutex::new(None));
-        let (a, d) = (active.clone(), device.clone());
+        let rules = Arc::new(Mutex::new(Vec::new()));
+
+        let (a, d, r) = (active.clone(), device.clone(), rules.clone());
         let _ = std::thread::Builder::new()
             .name("touchpad-edge".into())
-            .spawn(move || run(a, d));
-        Self { active, device }
+            .spawn(move || run(a, d, r, sender));
+
+        Self {
+            active,
+            device,
+            rules,
+            channel: Some(channel),
+        }
+    }
+
+    /// Take the calloop source to install in the main loop; each event is a
+    /// configured (edge, trigger) pair whose bind should be run.
+    pub fn take_source(&mut self) -> Channel<(ScreenEdge, Trigger)> {
+        self.channel
+            .take()
+            .expect("touchpad-edge source already taken")
+    }
+
+    /// Refresh the configured edge widths from the current config.
+    pub fn set_rules(&self, rules: Vec<(ScreenEdge, i32)>) {
+        *self.rules.lock().unwrap() = rules;
     }
 
     /// True while a gesture on this device is in progress; pointer motion from
@@ -332,7 +401,12 @@ impl Default for TouchpadEdge {
     }
 }
 
-fn run(active: Arc<AtomicBool>, device: Arc<Mutex<Option<String>>>) {
+fn run(
+    active: Arc<AtomicBool>,
+    device: Arc<Mutex<Option<String>>>,
+    rules: Arc<Mutex<Vec<(ScreenEdge, i32)>>>,
+    sender: Sender<(ScreenEdge, Trigger)>,
+) {
     loop {
         let Some(name) = find_touchpad() else {
             active.store(false, Ordering::Relaxed);
@@ -359,7 +433,7 @@ fn run(active: Arc<AtomicBool>, device: Arc<Mutex<Option<String>>>) {
         let mut machine = Machine::new(ax, ay);
         *device.lock().unwrap() = Some(name.clone());
         log::info!(
-            "touchpad-edge: {name} x[{}..{}] y[{}..{}], edge {EDGE}",
+            "touchpad-edge: {name} x[{}..{}] y[{}..{}]",
             ax.minimum,
             ax.maximum,
             ay.minimum,
@@ -368,6 +442,9 @@ fn run(active: Arc<AtomicBool>, device: Arc<Mutex<Option<String>>>) {
 
         let mut buf = [0u8; EVENT_SIZE * 128];
         loop {
+            let widths = widths_from_rules(&rules.lock().unwrap());
+            machine.set_widths(widths);
+
             match file.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -376,13 +453,15 @@ fn run(active: Arc<AtomicBool>, device: Arc<Mutex<Option<String>>>) {
                         let code = u16::from_ne_bytes([chunk[18], chunk[19]]);
                         let value = i32::from_ne_bytes([chunk[20], chunk[21], chunk[22], chunk[23]]);
                         for (side, dir) in machine.feed(typ, code, value) {
-                            dispatch(side, dir);
+                            if sender.send(to_config(side, dir)).is_err() {
+                                return;
+                            }
                         }
                     }
                     active.store(machine.in_gesture(), Ordering::Relaxed);
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => break, // device gone, re-scan
+                Err(_) => break,
             }
         }
 

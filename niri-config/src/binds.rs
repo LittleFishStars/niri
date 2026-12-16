@@ -104,6 +104,10 @@ pub enum Trigger {
     TouchpadScrollUp,
     TouchpadScrollLeft,
     TouchpadScrollRight,
+    TouchpadEdgeUp,
+    TouchpadEdgeDown,
+    TouchpadEdgeLeft,
+    TouchpadEdgeRight,
     TabletStylusButton1,
     TabletStylusButton2,
     TabletStylusButton3,
@@ -1304,6 +1308,14 @@ impl FromStr for Key {
             Trigger::TouchpadScrollLeft
         } else if key.eq_ignore_ascii_case("TouchpadScrollRight") {
             Trigger::TouchpadScrollRight
+        } else if key.eq_ignore_ascii_case("TouchpadEdgeUp") {
+            Trigger::TouchpadEdgeUp
+        } else if key.eq_ignore_ascii_case("TouchpadEdgeDown") {
+            Trigger::TouchpadEdgeDown
+        } else if key.eq_ignore_ascii_case("TouchpadEdgeLeft") {
+            Trigger::TouchpadEdgeLeft
+        } else if key.eq_ignore_ascii_case("TouchpadEdgeRight") {
+            Trigger::TouchpadEdgeRight
         } else if key.eq_ignore_ascii_case("TabletStylusButton1") {
             Trigger::TabletStylusButton1
         } else if key.eq_ignore_ascii_case("TabletStylusButton2") {

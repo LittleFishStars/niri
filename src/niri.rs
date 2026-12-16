@@ -906,6 +906,48 @@ impl State {
         );
         backend.init(&mut niri);
 
+        // 触控板边缘手势：后台线程发来的 (edge, trigger) 在此查配置并执行。
+        let touchpad_edge_source = niri.touchpad_edge.take_source();
+        niri.event_loop
+            .insert_source(touchpad_edge_source, move |event, _, state| {
+                let smithay::reexports::calloop::channel::Event::Msg((edge, trigger)) = event else {
+                    return;
+                };
+                // 配置重载后把最新规则同步给读取线程（边缘宽度来自配置）。
+                let rules: Vec<_> = {
+                    state
+                        .niri
+                        .config
+                        .borrow()
+                        .touchpad_edge
+                        .iter()
+                        .map(|rule| (rule.edge, rule.width.0.max(1.) as i32))
+                        .collect()
+                };
+                state.niri.touchpad_edge.set_rules(rules);
+
+                let bind = {
+                    let config = state.niri.config.borrow();
+                    config
+                        .touchpad_edge
+                        .iter()
+                        .find(|rule| rule.edge == edge)
+                        .and_then(|rule| {
+                            rule
+                                .binds
+                                .0
+                                .iter()
+                                .find(|bind| bind.key.trigger == trigger)
+                        })
+                        .cloned()
+                };
+                if let Some(bind) = bind {
+                    state.handle_bind(bind, true);
+                }
+            })
+            .unwrap();
+
+
         let mut state = Self { backend, niri };
 
         // Load the xkb_file config option if set by the user.
