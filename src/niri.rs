@@ -144,6 +144,7 @@ use crate::handlers::image_copy_capture::{
 use crate::handlers::virtual_keyboard::VirtualKeyboardKeymap;
 use crate::handlers::{configure_lock_surface, XDG_ACTIVATION_TOKEN_TIMEOUT};
 use crate::input::edge_scroll::EdgeScroll;
+use crate::input::touchpad_edge::TouchpadEdge;
 use crate::input::pick_color_grab::PickColorGrab;
 use crate::input::scroll_swipe_gesture::ScrollSwipeGesture;
 use crate::input::scroll_tracker::ScrollTracker;
@@ -472,6 +473,7 @@ pub struct Niri {
     pub horizontal_finger_scroll_tracker: ScrollTracker,
     pub mods_with_finger_scroll_binds: HashSet<Modifiers>,
     pub edge_scroll: EdgeScroll,
+    pub touchpad_edge: TouchpadEdge,
 
     pub lock_state: LockState,
 
@@ -3731,6 +3733,7 @@ impl Niri {
             horizontal_finger_scroll_tracker: ScrollTracker::new(10),
             mods_with_finger_scroll_binds,
             edge_scroll: EdgeScroll::default(),
+            touchpad_edge: TouchpadEdge::new(),
 
             lock_state: LockState::Unlocked,
             locked_hint: None,
