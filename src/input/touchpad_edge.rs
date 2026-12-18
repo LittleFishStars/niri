@@ -162,6 +162,9 @@ const UNITS_PER_STEP: f64 = 60.;
 const DRIFT_TOL: f64 = 120.;
 const COOLDOWN: Duration = Duration::from_millis(50);
 
+/// 只在首次打开设备失败时警告一次，避免每 2 秒刷屏。
+static WARNED_OPEN: AtomicBool = AtomicBool::new(false);
+
 struct Machine {
     x_min: i32,
     x_max: i32,
@@ -414,10 +417,16 @@ fn run(
             continue;
         };
         let path = format!("/dev/input/{name}");
-        let Ok(mut file) = File::open(&path) else {
-            active.store(false, Ordering::Relaxed);
-            std::thread::sleep(Duration::from_secs(2));
-            continue;
+        let mut file = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) => {
+                if !WARNED_OPEN.swap(true, Ordering::Relaxed) {
+                    tracing::warn!("touchpad-edge: cannot open {path}: {e}");
+                }
+                active.store(false, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_secs(2));
+                continue;
+            }
         };
         let Some(ax) = get_absinfo(&file, ABS_MT_POSITION_X) else {
             active.store(false, Ordering::Relaxed);
@@ -432,7 +441,7 @@ fn run(
 
         let mut machine = Machine::new(ax, ay);
         *device.lock().unwrap() = Some(name.clone());
-        log::info!(
+        tracing::info!(
             "touchpad-edge: {name} x[{}..{}] y[{}..{}]",
             ax.minimum,
             ax.maximum,

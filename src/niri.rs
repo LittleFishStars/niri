@@ -908,6 +908,15 @@ impl State {
 
         // 触控板边缘手势：后台线程发来的 (edge, trigger) 在此查配置并执行。
         let touchpad_edge_source = niri.touchpad_edge.take_source();
+        // 启动时用当前配置初始化边缘宽度（否则读取线程的 rules 为空，识别不到手势）。
+        let widths: Vec<_> = niri
+            .config
+            .borrow()
+            .touchpad_edge
+            .iter()
+            .map(|rule| (rule.edge, rule.width.0.max(1.) as i32))
+            .collect();
+        niri.touchpad_edge.set_rules(widths);
         niri.event_loop
             .insert_source(touchpad_edge_source, move |event, _, state| {
                 let smithay::reexports::calloop::channel::Event::Msg((edge, trigger)) = event else {
@@ -1897,6 +1906,12 @@ impl State {
 
         self.niri.config_error_notification.hide();
         self.niri.edge_scroll.cancel();
+        let touchpad_widths: Vec<_> = config
+            .touchpad_edge
+            .iter()
+            .map(|rule| (rule.edge, rule.width.0.max(1.) as i32))
+            .collect();
+        self.niri.touchpad_edge.set_rules(touchpad_widths);
 
         // Find & orphan removed named workspaces.
         let mut removed_workspaces: Vec<String> = vec![];
